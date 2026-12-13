@@ -1,4 +1,7 @@
 import * as assert from 'assert';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { TasksProvider } from '../tasksProvider';
 
@@ -64,4 +67,33 @@ suite('Task completion', () => {
         provider['onTaskEnded']({ execution, exitCode: 2 });
         assert.strictEqual(provider['createTaskItem'](task).description, 'Failed (2)');
     });
+});
+
+suite('Edit user task', () => {
+    for (const file of ['settings.json', 'tasks.json']) {
+        test(`Open exact user definition in ${file} for tasks reported as Workspace`, async function () {
+            if (vscode.env.remoteName) { this.skip(); }
+            const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fast-tasks-user-'));
+            const storage = vscode.Uri.file(path.join(dir, 'globalStorage', 'test'));
+            const provider = new TasksProvider(state, storage);
+            const label = 'User shell example';
+            const filePath = path.join(dir, file);
+            try {
+                const tasks = '{\n// User tasks\n"tasks": [\n{"label": "User shell example", "type": "shell", "command": "echo hi"},\n]}';
+                await fs.writeFile(filePath, file === 'settings.json' ? `{"tasks": ${tasks}}` : tasks);
+                provider['processTaskDefinitions']({ tasks: [{ label }] }, vscode.TaskScope.Global);
+                const task = new vscode.Task({ type: 'shell' }, vscode.TaskScope.Workspace, label, 'Workspace');
+                await provider.editTask(provider['createTaskItem'](task));
+                const editor = vscode.window.activeTextEditor;
+                assert.strictEqual(editor?.document.uri.fsPath, filePath);
+                assert.strictEqual(editor?.selection.active.line, 3);
+            } finally {
+                provider.dispose();
+                if (vscode.window.activeTextEditor?.document.uri.fsPath === filePath) {
+                    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+                }
+                await fs.rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
 });

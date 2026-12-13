@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import * as JSONC from 'jsonc-parser';
+import { buildTaskView } from './taskView';
+import { AdditionalTasks } from './additionalTasks';
 
 interface TaskStatus {
     isActive: boolean;
@@ -21,6 +22,7 @@ interface TaskConfigDefinition {
     taskName?: string;
     icon?: { id?: string; color?: string };
     hide?: boolean;
+    view?: unknown;
 }
 
 /**
@@ -80,12 +82,15 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
     private readonly subscriptions: vscode.Disposable[] = [];
+    private readonly additionalTasks = new AdditionalTasks(() => this.refresh(false, false, true));
     private readonly taskStatusMap = new Map<string, TaskStatus>();
     private selectedTasks: string[] = [];
-    private taskCache: { tasks: vscode.Task[]; timestamp: number } | null = null;
+    private taskCache: { tasks: Promise<vscode.Task[]>; timestamp: number } | null = null;
     private taskIconMap: Map<string, CustomIcon> = new Map();
-    private taskLocationMap: Map<string, { filePath: string; line: number }> = new Map();
+    private readonly taskLocationMap = new Map<string, { uri: vscode.Uri; line: number }>();
     private hiddenTaskSet: Set<string> = new Set();
+    private readonly taskViews = new Map<string | vscode.TaskScope, Map<string, unknown>>();
+    private readonly viewChildren = new WeakMap<vscode.TreeItem, vscode.TreeItem[]>();
 
     constructor(
         private readonly workspaceState: vscode.Memento,
@@ -97,6 +102,7 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     }
 
     dispose(): void {
+        this.additionalTasks.dispose();
         this._onDidChangeTreeData.dispose();
         for (const listener of this.subscriptions) { listener.dispose(); }
     }
@@ -136,19 +142,23 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             this.taskIconMap.clear();
             this.taskLocationMap.clear();
             this.hiddenTaskSet.clear();
+            this.taskViews.clear();
 
             // Icons and hide flags come from the configuration model: VS Code itself
             // resolves user tasks.json, the "tasks" section of settings.json and
             // .code-workspace files for any installation, profile or remote.
             const inspected = vscode.workspace.getConfiguration().inspect('tasks');
-            this.processTaskDefinitions(inspected?.globalValue);
-            this.processTaskDefinitions(inspected?.workspaceValue);
+            this.processTaskDefinitions(inspected?.globalValue, vscode.TaskScope.Global);
+            // In an ordinary folder VS Code reports .vscode/tasks.json as workspaceValue.
+            const singleFolder = !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1
+                ? vscode.workspace.workspaceFolders[0] : undefined;
+            this.processTaskDefinitions(inspected?.workspaceValue, singleFolder ?? vscode.TaskScope.Workspace);
 
             // Locations (line numbers for the edit command) still require parsing files
             if (vscode.workspace.workspaceFolders) {
                 for (const folder of vscode.workspace.workspaceFolders) {
                     const folderConfig = vscode.workspace.getConfiguration(undefined, folder.uri).inspect('tasks');
-                    this.processTaskDefinitions(folderConfig?.workspaceFolderValue, folder.name);
+                    this.processTaskDefinitions(folderConfig?.workspaceFolderValue, folder);
 
                     // Check in .vscode folder
                     const vscodeFolderPath = path.join(folder.uri.fsPath, '.vscode', 'tasks.json');
@@ -156,11 +166,11 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
                     const rootFolderPath = path.join(folder.uri.fsPath, 'tasks.json');
 
                     if (fs.existsSync(vscodeFolderPath)) {
-                        this.loadLocationsFromTasksFile(vscodeFolderPath);
+                        this.loadLocationsFromTasksFile(vscodeFolderPath, folder.name);
                     }
 
                     if (fs.existsSync(rootFolderPath)) {
-                        this.loadLocationsFromTasksFile(rootFolderPath);
+                        this.loadLocationsFromTasksFile(rootFolderPath, folder.name);
                     }
                 }
             }
@@ -171,11 +181,6 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
                 if (workspaceFilePath.endsWith('.code-workspace') && fs.existsSync(workspaceFilePath)) {
                     this.loadLocationsFromWorkspaceFile(workspaceFilePath);
                 }
-            }
-
-            // Check for User tasks.json (default profile and all named profiles)
-            for (const userTasksPath of this.getUserTasksPaths()) {
-                this.loadLocationsFromTasksFile(userTasksPath, true);
             }
         } catch (error) {
             console.error('Error loading custom icons:', error);
@@ -196,15 +201,19 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
         }
     }
 
-    /** Fills the icon map and hidden set from a "tasks" configuration value. */
-    private processTaskDefinitions(value: unknown, workspaceName?: string): void {
+    /** Read metadata in the same scope as its task, including tasks without a view. */
+    private processTaskDefinitions(value: unknown, scope: vscode.WorkspaceFolder | vscode.TaskScope): void {
+        const source = typeof scope === 'object' ? scope.uri.toString() : scope;
+        const views = this.taskViews.get(source) ?? new Map<string, unknown>();
+        this.taskViews.set(source, views);
         for (const taskDef of extractTaskDefinitions(value)) {
             const label = taskDef.label ?? taskDef.taskName;
             if (typeof label !== 'string' || !label) {
                 continue;
             }
 
-            const mapKey = workspaceName ? `${workspaceName}:${label}` : label;
+            const mapKey = typeof scope === 'object' ? `${scope.name}:${label}` : label;
+            views.set(label, taskDef.view);
 
             if (taskDef.icon && typeof taskDef.icon === 'object' && typeof taskDef.icon.id === 'string') {
                 const icon: CustomIcon = {
@@ -212,49 +221,46 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
                     color: typeof taskDef.icon.color === 'string' ? taskDef.icon.color : undefined
                 };
                 this.taskIconMap.set(mapKey, icon);
-                // Also set with just the task name as fallback
-                this.taskIconMap.set(label, icon);
             }
 
             if (taskDef.hide === true) {
                 this.hiddenTaskSet.add(mapKey);
-                this.hiddenTaskSet.add(label);
             }
         }
     }
 
-    private getUserTasksPaths(): string[] {
-        const candidates: string[] = [];
-        try {
-            // Derive the User directory from global storage:
-            // <userDataDir>/User/globalStorage/<extensionId> -> <userDataDir>/User.
-            // This works for any installation (stable/Insiders/VSCodium), portable
-            // mode and remote setups.
-            if (this.globalStorageUri?.scheme === 'file') {
-                const userDir = path.resolve(this.globalStorageUri.fsPath, '..', '..');
-                candidates.push(path.join(userDir, 'tasks.json'));
+    private async findUserTask(name: string): Promise<{ uri: vscode.Uri; line: number } | undefined> {
+        // globalStorageUri can point at the default profile even when a named profile is active.
+        let userDir = this.globalStorageUri && vscode.Uri.joinPath(this.globalStorageUri, '..', '..');
+        if (userDir?.scheme !== 'file' || vscode.env.remoteName || fs.existsSync(path.join(userDir.fsPath, 'profiles'))) {
+            await vscode.commands.executeCommand('workbench.action.openSettingsJson');
+            const settings = vscode.window.activeTextEditor?.document.uri;
+            if (!settings?.path.endsWith('/settings.json')) {
+                return undefined;
+            }
+            userDir = vscode.Uri.joinPath(settings, '..');
+        }
 
-                // globalStorageUri always points at the default profile (vscode#160466),
-                // so scan named profile directories as well
-                const profilesDir = path.join(userDir, 'profiles');
-                if (fs.existsSync(profilesDir)) {
-                    for (const entry of fs.readdirSync(profilesDir)) {
-                        candidates.push(path.join(profilesDir, entry, 'tasks.json'));
+        for (const file of ['tasks.json', 'settings.json']) {
+            const uri = vscode.Uri.joinPath(userDir, file);
+            try {
+                const content = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+                const tree = JSONC.parseTree(content);
+                const tasks = tree && JSONC.findNodeAtLocation(tree, ['tasks']);
+                const list = tasks?.type === 'object' ? JSONC.findNodeAtLocation(tasks, ['tasks']) : tasks;
+                for (const node of list?.children ?? []) {
+                    const label = JSONC.findNodeAtLocation(node, ['label']) ?? JSONC.findNodeAtLocation(node, ['taskName']);
+                    if (label?.value === name) {
+                        return { uri, line: content.slice(0, label.offset).split(/\r?\n/).length - 1 };
                     }
                 }
+            } catch (error) {
+                if (!(error instanceof vscode.FileSystemError && error.code === 'FileNotFound')) {
+                    throw error;
+                }
             }
-
-            // Fallback to well-known paths
-            const appData = process.env.APPDATA || (process.platform === 'darwin' ? process.env.HOME + '/Library/Application Support' : process.env.HOME + '/.config');
-            candidates.push(
-                path.join(appData, 'Code', 'User', 'tasks.json'),
-                path.join(appData, 'Code - Insiders', 'User', 'tasks.json'),
-                path.join(appData, 'Code - OSS', 'User', 'tasks.json')
-            );
-        } catch (e) {
-            console.error('Error determining user tasks path:', e);
         }
-        return [...new Set(candidates)].filter(p => fs.existsSync(p));
+        return undefined;
     }
 
     private loadLocationsFromWorkspaceFile(filePath: string): void {
@@ -310,25 +316,15 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             const line = content.slice(0, offset).split(/\r?\n/).length - 1;
 
             const mapKey = workspaceName ? `${workspaceName}:${label}` : label;
-            this.taskLocationMap.set(mapKey, { filePath, line });
-            this.taskLocationMap.set(label, { filePath, line });
+            this.taskLocationMap.set(mapKey, { uri: vscode.Uri.file(filePath), line });
         });
     }
 
-    private loadLocationsFromTasksFile(filePath: string, isUserTask: boolean = false): void {
+    private loadLocationsFromTasksFile(filePath: string, workspaceName: string): void {
         try {
             const content = fs.readFileSync(filePath, 'utf8');
             const tree = JSONC.parseTree(content);
             const tasksArrayNode = tree ? JSONC.findNodeAtLocation(tree, ['tasks']) : undefined;
-
-            // Get the workspace folder this tasks.json belongs to
-            let workspaceName: string | undefined;
-            if (!isUserTask) {
-                const workspaceFolder = vscode.workspace.workspaceFolders?.find(folder =>
-                    filePath.startsWith(folder.uri.fsPath)
-                );
-                workspaceName = workspaceFolder?.name;
-            }
 
             if (tasksArrayNode) {
                 this.processTasksNode(tasksArrayNode, content, filePath, workspaceName);
@@ -338,31 +334,39 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
         }
     }
 
-    private async getAllAvailableTasks(): Promise<vscode.Task[]> {
+    private async fetchAvailableTasks(): Promise<vscode.Task[]> {
         try {
-            // Check cache first
-            if (this.taskCache && Date.now() - this.taskCache.timestamp < CACHE_TIMEOUT) {
-                return this.taskCache.tasks;
-            }
-
-            const tasks = await vscode.tasks.fetchTasks();
-            const filteredTasks = tasks.filter(task =>
+            const [tasks, additional] = await Promise.all([
+                vscode.tasks.fetchTasks(),
+                this.additionalTasks.load().catch(error => {
+                    console.error('Failed to load additional tasks:', error);
+                    return [];
+                })
+            ]);
+            return tasks.filter(task =>
                 task.source === 'Workspace' ||
                 task.source === 'User' ||
                 (task as any)._source?.kind === 2
-            );
-
-            // Update cache
-            this.taskCache = {
-                tasks: filteredTasks,
-                timestamp: Date.now()
-            };
-
-            return filteredTasks;
+            ).concat(additional);
         } catch (error) {
             console.error('Failed to fetch tasks:', error);
             return [];
         }
+    }
+
+    private async getAllAvailableTasks(): Promise<vscode.Task[]> {
+        // Share in-flight reads. A watcher can invalidate them before the scan completes.
+        if (!this.taskCache || Date.now() - this.taskCache.timestamp >= CACHE_TIMEOUT) {
+            this.taskCache = { tasks: this.fetchAvailableTasks(), timestamp: Date.now() };
+        }
+        const current = this.taskCache;
+        const tasks = await current.tasks;
+        return current === this.taskCache ? tasks : this.getAllAvailableTasks();
+    }
+
+    private isSelected(task: vscode.Task): boolean {
+        return this.selectedTasks.includes(this.getTaskKey(task)) ||
+            (task.definition.type !== 'fast-tasks' && this.selectedTasks.includes(task.name));
     }
 
     async selectTasks(): Promise<void> {
@@ -377,11 +381,13 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             }
 
             const taskKey = this.getTaskKey(task);
+            const additional = this.additionalTasks.getInfo(task);
 
             return {
                 label: task.name,
-                description: hasMultipleWorkspaces && workspaceName ? workspaceName : undefined,
-                picked: this.selectedTasks.includes(taskKey) || this.selectedTasks.includes(task.name),
+                description: additional ? vscode.workspace.asRelativePath(additional.uri, hasMultipleWorkspaces)
+                    : hasMultipleWorkspaces && workspaceName ? workspaceName : undefined,
+                picked: this.isSelected(task),
                 taskKey
             } as vscode.QuickPickItem & { picked: boolean; taskKey: string };
         });
@@ -417,49 +423,60 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     }
 
     async getChildren(element?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
-        if (!vscode.workspace.workspaceFolders) {
+        const folders = vscode.workspace.workspaceFolders;
+        if (!folders) {
             return [];
         }
 
+        if (element && !(element instanceof WorkspaceItem)) {
+            return this.viewChildren.get(element) ?? [];
+        }
         if (!element) {
             this.ensureCustomIconsLoaded();
         }
 
-        const folderCount = vscode.workspace.workspaceFolders.length;
-        const forceFlat = folderCount <= 1; // Always flat when only one workspace folder
-        const isFlat = forceFlat || this.isFlatListEnabled();
         const tasks = await this.getConfiguredTasks();
-
-        // Flat list mode
-        if (isFlat) {
-            return tasks.map(task => this.createTaskItem(task));
+        if (folders.length <= 1 || this.isFlatListEnabled()) {
+            return this.createTaskTree(tasks);
         }
 
-        // Grouped mode
-        if (!element) {
-            const workspaceScopedTasks = tasks.filter(task => typeof task.scope === 'number');
-            const foldersWithTasks = vscode.workspace.workspaceFolders.filter(folder =>
-                tasks.some(task => {
-                    const scope = task.scope as vscode.WorkspaceFolder;
-                    return scope?.name === folder.name;
-                })
-            );
-            return [
-                ...workspaceScopedTasks.map(task => this.createTaskItem(task)),
-                ...foldersWithTasks.map(folder => new WorkspaceItem(folder)),
-            ];
-        }
-
+        const inFolder = (task: vscode.Task, folder: vscode.WorkspaceFolder): boolean =>
+            typeof task.scope === 'object' && task.scope.uri.toString() === folder.uri.toString();
         if (element instanceof WorkspaceItem) {
-            const folder = element.folder;
-            const folderTasks = tasks.filter(task => {
-                const scope = (task as any).scope as any;
-                return scope && typeof scope === 'object' && 'name' in scope && scope.name === folder.name;
-            });
-            return folderTasks.map(task => this.createTaskItem(task));
+            return this.createTaskTree(tasks.filter(task => inFolder(task, element.folder)));
         }
 
-        return [];
+        return [
+            ...this.createTaskTree(tasks.filter(task => typeof task.scope !== 'object')),
+            ...folders.filter(folder => tasks.some(task => inFolder(task, folder)))
+                .map(folder => new WorkspaceItem(folder))
+        ];
+    }
+
+    private createTaskTree(tasks: vscode.Task[]): vscode.TreeItem[] {
+        return buildTaskView(tasks.map(task => {
+            const item = this.createTaskItem(task);
+            const label = task.name;
+            const extra = this.additionalTasks.getInfo(task);
+            if (extra) {
+                return { item, label, source: extra.uri.toString(), view: extra.definition.view };
+            }
+            const source = this.getTaskSource(task);
+            return { item, label, source, view: this.taskViews.get(source)?.get(label) };
+        }), this.viewChildren);
+    }
+
+    private getTaskSource(task: vscode.Task): string | vscode.TaskScope {
+        if (typeof task.scope === 'object') {
+            return task.scope.uri.toString();
+        }
+        // Some VS Code versions report User tasks with Workspace scope.
+        if (task.scope === vscode.TaskScope.Global || task.source === 'User' ||
+            (!this.taskViews.get(vscode.TaskScope.Workspace)?.has(task.name) &&
+                this.taskViews.get(vscode.TaskScope.Global)?.has(task.name))) {
+            return vscode.TaskScope.Global;
+        }
+        return vscode.TaskScope.Workspace;
     }
 
     private isFlatListEnabled(): boolean {
@@ -491,39 +508,20 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             if (this.selectedTasks.length === 0) {
                 return true;
             }
-            const key = this.getTaskKey(task);
-            return this.selectedTasks.includes(key) || this.selectedTasks.includes(task.name);
+            return this.isSelected(task);
         });
     }
 
     private isTaskHidden(task: vscode.Task): boolean {
-        let workspaceName = '';
-        if (task.scope && typeof task.scope === 'object' && 'name' in task.scope) {
-            workspaceName = (task.scope as vscode.WorkspaceFolder).name;
-        }
-        const key = workspaceName ? `${workspaceName}:${task.name}` : task.name;
-        return this.hiddenTaskSet.has(key) || this.hiddenTaskSet.has(task.name);
+        return this.additionalTasks.getInfo(task)?.definition.hide ?? this.hiddenTaskSet.has(this.getTaskKey(task));
     }
 
     private createTaskItem(task: vscode.Task): TaskItem {
         const key = this.getTaskKey(task);
-        const taskStatus = this.taskStatusMap.get(key) ?? this.taskStatusMap.get(task.name);
-
-        // Try to get workspace-specific icon first
-        let workspaceName = '';
-
-        if (task.scope && typeof task.scope === 'object' && 'name' in task.scope) {
-            workspaceName = task.scope.name;
-        }
-
-        let customIcon = workspaceName
-            ? this.taskIconMap.get(`${workspaceName}:${task.name}`)
-            : undefined;
-
-        // Fall back to task name only if not found
-        if (!customIcon) {
-            customIcon = this.taskIconMap.get(task.name);
-        }
+        const taskStatus = this.taskStatusMap.get(key);
+        const workspaceName = typeof task.scope === 'object' ? task.scope.name : '';
+        const additional = this.additionalTasks.getInfo(task);
+        const customIcon = additional?.definition.icon ?? this.taskIconMap.get(key);
 
         // Display label with workspace prefix only in flat list mode
         const hasMultipleWorkspaces = (vscode.workspace.workspaceFolders?.length || 0) > 1;
@@ -533,7 +531,7 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
 
         const taskItem = new TaskItem(
             displayLabel,
-            task.definition.type,
+            additional?.definition.type ?? task.definition.type,
             vscode.TreeItemCollapsibleState.None,
             {
                 command: 'fast-tasks.runTask',
@@ -552,7 +550,12 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             taskItem.description = taskStatus.status;
         }
 
-        if (taskStatus?.isActive || this.selectedTasks.includes(key) || this.selectedTasks.includes(task.name)) {
+        if (additional) {
+            const source = vscode.workspace.asRelativePath(additional.uri, false);
+            taskItem.description = taskItem.description ? `${taskItem.description} · ${source}` : source;
+        }
+
+        if (taskStatus?.isActive || this.isSelected(task)) {
             const uriKey = encodeURIComponent(key);
             taskItem.resourceUri = vscode.Uri.parse(`task://${uriKey}`);
         }
@@ -638,34 +641,35 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     }
 
     async editTask(item: TaskItem): Promise<void> {
-        let workspaceName = '';
-        if (item.task?.scope && typeof item.task.scope === 'object' && 'name' in item.task.scope) {
-            workspaceName = item.task.scope.name;
-        }
-
-        const taskName = item.task?.name ?? item.label;
-        const key = workspaceName ? `${workspaceName}:${taskName}` : taskName;
-        const location = this.taskLocationMap.get(key) ?? this.taskLocationMap.get(taskName);
-
-        if (!location) {
-            // For User tasks we may not know the file path (e.g. non-default profile);
-            // let VS Code open the user tasks file itself
-            if (item.task?.source === 'User') {
-                await vscode.commands.executeCommand('workbench.action.tasks.openUserTasks');
+        try {
+            const task = item.task;
+            const extra = task && this.additionalTasks.getInfo(task);
+            const userTask = task && !extra && this.getTaskSource(task) === vscode.TaskScope.Global;
+            const location = extra ?? (userTask ? await this.findUserTask(task.name)
+                : this.taskLocationMap.get(task ? this.getTaskKey(task) : item.label));
+            if (!location) {
+                if (userTask) {
+                    await vscode.commands.executeCommand('workbench.action.tasks.openUserTasks');
+                    return;
+                }
+                void vscode.window.showWarningMessage('Task definition not found');
                 return;
             }
-            void vscode.window.showWarningMessage('Task definition not found');
-            return;
+            const doc = await vscode.workspace.openTextDocument(location.uri);
+            const editor = await vscode.window.showTextDocument(doc);
+            const position = new vscode.Position(location.line, 0);
+            editor.selection = new vscode.Selection(position, position);
+            editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+        } catch (error) {
+            console.error('Failed to edit task:', error);
+            void vscode.window.showErrorMessage('Failed to open task definition');
         }
-
-        const doc = await vscode.workspace.openTextDocument(location.filePath);
-        const editor = await vscode.window.showTextDocument(doc);
-        const position = new vscode.Position(location.line, 0);
-        editor.selection = new vscode.Selection(position, position);
-        editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
     }
 
     private getTaskKey(task: vscode.Task): string {
+        if (task.definition.type === 'fast-tasks' && typeof task.definition.id === 'string') {
+            return task.definition.id;
+        }
         let workspaceName = '';
         if (task.scope && typeof task.scope === 'object' && 'name' in task.scope) {
             workspaceName = (task.scope as vscode.WorkspaceFolder).name;

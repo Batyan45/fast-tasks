@@ -46,6 +46,15 @@
           "type": "boolean",
           "default": false,
           "description": "Ignore tasks.json 'hide' and show all tasks"
+        },
+        "fast-tasks.includeAdditionalTasksFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "scope": "resource",
+          "default": [],
+          "description": "Folder-relative glob patterns for additional shell and process task files, for example .vscode/tasks-*.json. Leave empty to disable."
         }
       }
     },
