@@ -134,7 +134,7 @@
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vscode-test",
-    "build-vsix": "npm run package && vsce package",
+    "build-vsix": "vsce package --no-dependencies",
     "version": "npm version --no-git-tag-version"
   },
   "devDependencies": {
