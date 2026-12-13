@@ -8,6 +8,7 @@ interface TaskStatus {
     isActive: boolean;
     status?: string;
     execution?: vscode.TaskExecution;
+    stopRequested?: boolean;
 }
 
 interface CustomIcon {
@@ -78,6 +79,7 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     private readonly _onDidChangeTreeData = new vscode.EventEmitter<vscode.TreeItem | undefined | null | void>();
     readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
+    private readonly subscriptions: vscode.Disposable[] = [];
     private readonly taskStatusMap = new Map<string, TaskStatus>();
     private selectedTasks: string[] = [];
     private taskCache: { tasks: vscode.Task[]; timestamp: number } | null = null;
@@ -94,33 +96,38 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
         this.loadCustomIcons();
     }
 
+    dispose(): void {
+        this._onDidChangeTreeData.dispose();
+        for (const listener of this.subscriptions) { listener.dispose(); }
+    }
+
     private initializeTaskListeners(): void {
         try {
-            vscode.tasks.onDidStartTaskProcess(e => {
-                if (e.execution.task) {
-                    const key = this.getTaskKey(e.execution.task);
-                    this.taskStatusMap.set(key, {
-                        isActive: true,
-                        execution: e.execution
-                    });
+            this.subscriptions.push(
+                vscode.tasks.onDidStartTaskProcess(({ execution }) => {
+                    this.taskStatusMap.set(this.getTaskKey(execution.task), { isActive: true, execution });
                     this.refresh();
-                }
-            });
-
-            vscode.tasks.onDidEndTaskProcess(e => {
-                if (e.execution.task) {
-                    const key = this.getTaskKey(e.execution.task);
-                    this.taskStatusMap.set(key, {
-                        isActive: false,
-                        status: e.exitCode === 0 ? 'Success' : `Failed (${e.exitCode})`
-                    });
-                    this.refresh();
-                }
-            });
+                }),
+                vscode.tasks.onDidEndTaskProcess(event => this.onTaskEnded(event))
+            );
         } catch (error) {
             console.error('Failed to initialize task listeners:', error);
             void vscode.window.showErrorMessage('Failed to initialize task listeners');
         }
+    }
+
+    private onTaskEnded({ execution, exitCode }: vscode.TaskProcessEndEvent): void {
+        const key = this.getTaskKey(execution.task);
+        const active = this.taskStatusMap.get(key);
+        // A previous run may finish after a replacement has started.
+        if (active?.execution !== execution) {
+            return;
+        }
+        const status = active.stopRequested || exitCode === undefined
+            ? 'Stopped'
+            : exitCode === 0 ? 'Success' : `Failed (${exitCode})`;
+        this.taskStatusMap.set(key, { isActive: false, status });
+        this.refresh();
     }
 
     private loadCustomIcons(): void {
@@ -554,18 +561,29 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     }
 
     async stopTask(item: TaskItem): Promise<void> {
-        const mapKey = item.task ? this.getTaskKey(item.task) : (item.label ?? '');
-        const taskStatus = this.taskStatusMap.get(mapKey) ?? this.taskStatusMap.get(item.task?.name ?? item.label ?? '');
-        const execution = taskStatus?.execution;
+        const key = item.task ? this.getTaskKey(item.task) : item.label;
+        const active = this.taskStatusMap.get(key);
+        if (active?.execution) {
+            try {
+                await this.requestStop(active);
+            } catch (error) {
+                console.error('Failed to terminate task execution:', error);
+                void vscode.window.showErrorMessage('Failed to stop task');
+            }
+        }
+    }
 
+    private async requestStop(active: TaskStatus): Promise<void> {
+        const execution = active.execution;
         if (!execution) {
             return;
         }
 
-        // Prefer a "soft" stop to preserve terminal output: send Ctrl+C to the task terminal
+        // Even a process interrupted by Ctrl+C can report exit code 0.
+        active.stopRequested = true;
         try {
-            // VS Code API <1.92 doesn't expose TaskExecution.terminal in types
-            const term = (execution as any).terminal as vscode.Terminal | undefined;
+            // Some VS Code versions expose terminal at runtime only.
+            const term = (execution as vscode.TaskExecution & { terminal?: vscode.Terminal }).terminal;
             if (term) {
                 term.sendText('\x03', false); // Ctrl+C without adding a newline
                 return;
@@ -578,7 +596,8 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
         try {
             await execution.terminate();
         } catch (err) {
-            console.error('Failed to terminate task execution:', err);
+            active.stopRequested = false;
+            throw err;
         }
     }
 
@@ -586,20 +605,16 @@ export class TasksProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     async runTask(task: vscode.Task): Promise<void> {
         try {
             const key = this.getTaskKey(task);
-            const status = this.taskStatusMap.get(key) ?? this.taskStatusMap.get(task.name);
+            const status = this.taskStatusMap.get(key);
 
-            if (status?.isActive && status.execution) {
-                try {
-                    const term = (status.execution as any).terminal as vscode.Terminal | undefined;
-                    term?.sendText('\x03', false);
-                } catch (err) {
-                    console.error('Soft stop on re-run failed:', err);
-                    // As a last resort, terminate; this may close the terminal, but we avoid hanging
-                    try { await status.execution.terminate(); } catch {}
-                }
-
+            if (status?.execution) {
+                await this.requestStop(status);
                 // Wait briefly for the process to end to avoid VS Code's restart-kill prompt
                 await new Promise<void>((resolve) => {
+                    if (this.taskStatusMap.get(key) !== status) {
+                        resolve();
+                        return;
+                    }
                     const timeout = setTimeout(() => {
                         endDisposable.dispose();
                         resolve();

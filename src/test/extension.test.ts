@@ -3,18 +3,17 @@ import * as vscode from 'vscode';
 import { TasksProvider } from '../tasksProvider';
 
 suite('Fast Tasks Extension Test Suite', () => {
-    vscode.window.showInformationMessage('Start all tests.');
-
     test('TasksProvider Initialization', () => {
         // Create a mock Memento object with all required methods
         const mockMemento: vscode.Memento = {
-            get: (key: string) => undefined,
-            update: (key: string, value: any) => Promise.resolve(),
+            get: <T>(_key: string, fallback?: T) => fallback,
+            update: async () => {},
             keys: () => []
         };
         
         const provider = new TasksProvider(mockMemento);
         assert.ok(provider, 'TasksProvider should be initialized');
+        provider.dispose();
     });
 
     test('Tasks View Registration', async () => {
@@ -25,10 +24,9 @@ suite('Fast Tasks Extension Test Suite', () => {
         assert.ok(views, 'Tree Data Provider should be registered');
     });
 
-    test('Refresh Command Registration', () => {
-        const command = vscode.commands.getCommands(true).then(commands => {
-            assert.ok(commands.includes('fast-tasks.refreshTasks'), 
-                'Refresh command should be registered');
-        });
+    test('Refresh Command Registration', async () => {
+        await vscode.extensions.getExtension('batyan-soft.fast-tasks')?.activate();
+        const commands = await vscode.commands.getCommands(true);
+        assert.ok(commands.includes('fast-tasks.refreshTasks'), 'Refresh command should be registered');
     });
 });
