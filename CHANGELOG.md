@@ -2,6 +2,17 @@
 
 All notable changes to the "Fast Tasks" extension will be documented in this file.
 
+## [0.3.0] - 2026-12-13
+
+### Added
+- Group tasks with `view.parentLabel` or nest them under another task with `view.parentId`. Each source has its own groups and identifiers. [#20](https://github.com/Batyan45/fast-tasks/pull/20)
+- Load extra JSONC files for shell and process tasks with `fast-tasks.includeAdditionalTasksFiles`. This is off by default. [#19](https://github.com/Batyan45/fast-tasks/pull/19)
+- Documented how to run multiple tasks in order using `dependsOn`. [#11](https://github.com/Batyan45/fast-tasks/issues/11)
+
+### Fixed
+- **Stop Task** now shows `Stopped` when the process ends, even if it returns zero. An older execution finishing after a restart no longer overwrites the new status. [#21](https://github.com/Batyan45/fast-tasks/issues/21)
+- **Edit Task** finds tasks defined inside user `settings.json`. Tasks with matching labels in different folders keep their own icons, visibility and edit targets. [#6](https://github.com/Batyan45/fast-tasks/issues/6)
+
 ## [0.2.5] - 2026-10-03
 
 ### Added
