@@ -1,58 +1,54 @@
 # Fast Tasks
 
-Fast Tasks is a VS Code extension that provides quick access to your workspace tasks directly from the explorer view, with optimized performance and enhanced error handling.
+**Fast Tasks** is a VS Code extension that provides quick access to your workspace tasks directly from the explorer view, with optimized performance and enhanced error handling.
 
-![Fast Tasks View](https://raw.githubusercontent.com/Batyan45/fast-tasks/main/images/fast-tasks-view.gif)
+[Installation](#installation) · [Features](#features) · [Usage](#usage) · [Keyboard Shortcuts](#keyboard-shortcuts) · [Task Sources](#task-sources) · [Release Notes](#release-notes)
 
-![Fast Tasks Check](https://raw.githubusercontent.com/Batyan45/fast-tasks/main/images/fast-tasks-check.gif)
+[![Running Build and Test in sequence, stopping Watch API and refreshing the Tasks view](images/fast-tasks-view.gif)](images/fast-tasks-view.gif)
 
 ## Installation
 
 1. Open Visual Studio Code
-2. Press `Ctrl+P` to open the Quick Open dialog
+2. Press <kbd>Ctrl+P</kbd> to open the **Quick Open** dialog
 3. Type `ext install batyan-soft.fast-tasks` to find the extension
-4. Click Install
+4. Click **Install**
 
 Or install it from the [Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=batyan-soft.fast-tasks).
 
 ## Features
 
 ### Core Features
-- Automatic task execution on click from the explorer view
-- Enhanced task view with color-coded icons
-- Visual status updates for running, stopped, successful, and failed tasks
-- Custom groups and nested tasks in the Explorer
-- Optional extra task files for local or team-specific commands
-- Rich task information display with error recovery
-- Quick task refresh capability with caching
-- Task filtering and selection
-- Optimized performance with task caching
-- Robust error handling and recovery
-- Stop button for running tasks
-- Edit icon button to quickly open task definition in tasks.json file
-- Multi-root workspace support with optional grouping
+
+| [Custom groups and nested tasks](#group-and-nest-tasks) <br> in the Explorer | [Optional extra task files](#additional-task-files) <br> for local or team-specific commands |
+| :---: | :---: |
+| [![Development and Checks groups with Watch API nested under API](images/fast-tasks-groups.png)](images/fast-tasks-groups.png) | [![Local server and Check Node from tasks-local.json with the Check Node tooltip](images/fast-tasks-additional.png)](images/fast-tasks-additional.png) |
+
+- **Automatic task execution** on click from the explorer view
+- **Stop button** for running tasks
+- **Edit icon button** to quickly open task definition in `tasks.json` file
+- **Task filtering and selection**
+- **Quick task refresh** capability with caching
+- **Multi-root workspace support** with optional grouping
+- **Enhanced task view** with [color-coded icons](#visual-features)
+- **Visual status updates** for running, stopped, successful, and failed tasks
+- **Rich task information** display with error recovery
+- **Optimized performance** with task caching
+- **Robust error handling** and recovery
 
 ### Visual Features
 
 #### Task Type Colors
-- 🔴 NPM tasks
-- 🔵 Shell tasks
-- 🟣 TypeScript tasks
-- 🟡 Other tasks (default)
+
+🔴&nbsp;NPM&nbsp;tasks &emsp; 🔵&nbsp;Shell&nbsp;tasks &emsp; 🟣&nbsp;TypeScript&nbsp;tasks &emsp; 🟡&nbsp;Other&nbsp;tasks&nbsp;(default)
 
 #### Task-specific Icons
-- 📦 Build tasks
-- 🧪 Test tasks
-- 🚀 Launch tasks
-- 🐛 Debug tasks
-- 👁️ Watch tasks
-- 🗑️ Clean tasks
-- ☁️ Deploy tasks
-- ▶️ Start tasks
-- ⏹️ Stop tasks
-- ☁️ Publish tasks
-- 🏃 Run tasks
-- ⚙️ Other tasks (default)
+
+<table>
+  <tr><td>📦 Build tasks</td><td>🧪 Test tasks</td><td>🚀 Launch tasks</td></tr>
+  <tr><td>🐛 Debug tasks</td><td>👁️ Watch tasks</td><td>🗑️ Clean tasks</td></tr>
+  <tr><td>☁️ Deploy tasks</td><td>▶️ Start tasks</td><td>⏹️ Stop tasks</td></tr>
+  <tr><td>☁️ Publish tasks</td><td>🏃 Run tasks</td><td>⚙️ Other tasks (default)</td></tr>
+</table>
 
 #### Custom Icons (New!)
 
@@ -60,7 +56,7 @@ You can now define custom icons for your tasks directly in your `tasks.json` fil
 
 To use a custom icon, add an `icon` object to your task definition with an `id` and an optional `color`:
 
-```json
+```jsonc
 {
   "label": "build:project",
   "type": "shell",
@@ -77,6 +73,7 @@ To use a custom icon, add an `icon` object to your task definition with an `id` 
 - The `color` (optional) should be a valid [ThemeColor ID](https://code.visualstudio.com/api/references/theme-color).
 
 #### Rich Tooltips
+
 - Detailed task information on hover with error recovery
 - Selected Task Highlighting
 - Clean Interface
@@ -90,31 +87,27 @@ To use a custom icon, add an `icon` object to your task definition with an `id` 
 - A single workspace folder has no folder header. Custom task groups work in either mode.
 
 ### Performance Features
+
 - Task caching for faster updates
 - Optimized icon and color lookups
 - Efficient task status tracking
 - Memory-efficient operation
 
-## Planned Features
-
-- Task favorites/pinning functionality
-- Task search and filtering capabilities
-- Task execution history tracking
-- Task dependencies visualization
-
 ## Usage
 
-1. Locate the Tasks section in the Explorer view
-2. Click the selection button (list icon) to choose which tasks to display
+1. Locate the **Tasks** section in the **Explorer** view
+2. Click the **selection button** (list icon) to choose which tasks to display
 3. Select tasks you want to see in the view
-4. Click on any task to run it; the task will be highlighted while running
+4. **Click on any task** to run it; the task will be highlighted while running
 5. Check the task status — `Running...`, `Stopped`, `Success`, or `Failed (exit code)`
-6. Use the refresh button to update the task list and clear task statuses
+6. Use the **refresh button** to update the task list and clear task statuses
 7. **Use inline action buttons that appear next to task names:**
    - **Edit Task** (pencil icon) - Open the file at the task definition, including tasks in user settings
    - **Stop Task** (stop icon) - Available for running tasks to terminate execution
 
-Fast Tasks shows `Stopped` when a process ends after you use **Stop Task**, or when VS Code reports no exit code. Pressing Ctrl+C directly in the terminal can produce a normal exit code. In that case the status follows the code reported by VS Code.
+[![Selecting Build, Test and Watch API to display only those three tasks in the sidebar](images/fast-tasks-check.gif)](images/fast-tasks-check.gif)
+
+> Fast Tasks shows `Stopped` when a process ends after you use **Stop Task**, or when VS Code reports no exit code. Pressing <kbd>Ctrl+C</kbd> directly in the terminal can produce a normal exit code. In that case the status follows the code reported by VS Code.
 
 ### Move Tasks to the Activity Bar
 
@@ -122,9 +115,11 @@ Drag the **Tasks** header from Explorer onto the Activity Bar to give the task l
 
 ### View Mode (Group vs Flat)
 
-- Open Settings and search for "Fast Tasks: Flat List" to toggle the view:
-  - Off (default): tasks grouped by folders when multiple folders are open
-  - On: a single flat list of all tasks; labels show `Folder / Task`
+Open **Settings** and search for "**Fast Tasks: Flat List**" to toggle the view:
+
+| Off (default): <br> tasks grouped by folders when multiple folders are open | On: <br> a single flat list of all tasks; labels show `Folder / Task` |
+| :---: | :---: |
+| [![Build, Test and other tasks grouped under web and api](images/fast-tasks-folders.png)](images/fast-tasks-folders.png) | [![The same tasks in one list with web and api prefixes](images/fast-tasks-flat.png)](images/fast-tasks-flat.png) |
 
 ### Hidden Tasks (tasks.json `hide`)
 
@@ -153,7 +148,7 @@ Omit `dependsOrder` to run both tasks in parallel.
 
 Use `view.parentLabel` to create a folder. To place a task under another task,
 set `view.parentId` to the parent's label or its optional `view.identifier`.
-Click the arrow to expand a parent and its label to run it. Grouping only
+Click the **arrow** to expand a parent and its **label** to run it. Grouping only
 changes the tree. It does not run child tasks.
 
 ```json
@@ -179,8 +174,8 @@ changes the tree. It does not run child tasks.
 Choose one of `parentLabel` and `parentId` per task. Names resolve inside
 the same task source. Missing, hidden, filtered, ambiguous or circular
 parents leave the affected tasks visible at their usual level.
-`view` belongs to Fast Tasks. The built-in VS Code schema may flag it as
-an unknown property.
+
+> `view` belongs to Fast Tasks. The built-in VS Code schema may flag it as an unknown property.
 
 ### Additional task files
 
@@ -215,15 +210,17 @@ Give each task a unique label within its file. The file and label identify
 the task, so reordering entries preserves your selection. Use explicit
 `shell` or `process` tasks, a string command and optional string arguments.
 `options.cwd`, `options.env`, `icon`, `hide` and `view` are supported.
-Extra files appear in Fast Tasks only. Keep `dependsOn`, provider tasks
+
+**Extra files appear in Fast Tasks only.** Keep `dependsOn`, provider tasks
 such as `type: "npm"`, and custom problem matchers in the standard
 `tasks.json`. Check the **Problems** panel for skipped entries.
 
 ### Keyboard Shortcuts
-- `Ctrl+Shift+P` or `Cmd+Shift+P` (Mac) and type "Fast Tasks" to see all available commands
+
+- <kbd>Ctrl+Shift+P</kbd> or <kbd>Cmd+Shift+P</kbd> (Mac) and type "Fast Tasks" to see all available commands
 - Use arrow keys to navigate through tasks
-- Press `Enter` to run a selected task
-- Press `Esc` to stop a running task
+- Press <kbd>Enter</kbd> to run a selected task
+- Press <kbd>Esc</kbd> to stop a running task
 
 ## Task Sources
 
@@ -239,7 +236,14 @@ All task sources support custom icons, Edit Task and the `hide` flag. Fast Tasks
 ## Requirements
 
 - Visual Studio Code version 1.80.0 or higher
-- A workspace with defined tasks (in tasks.json, .code-workspace files, or User tasks.json)
+- A workspace with defined tasks (in `tasks.json`, `.code-workspace` files, or User `tasks.json`)
+
+## Planned Features
+
+- Task favorites/pinning functionality
+- Task search and filtering capabilities
+- Task execution history tracking
+- Task dependencies visualization
 
 ## Contributing
 

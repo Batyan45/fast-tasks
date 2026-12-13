@@ -2,6 +2,11 @@
 
 All notable changes to the "Fast Tasks" extension will be documented in this file.
 
+## [0.3.1] - 2026-12-13
+
+### Changed
+- Updated the README with section links, new screenshots and refreshed GIFs showing how to select, run and stop tasks.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
